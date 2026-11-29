@@ -7,7 +7,7 @@ import { isObject, truthy } from '../core/value.js';
 import { entriesOf } from '../eval/iterate.js';
 
 /** map(f) is [.[] | f]: every element's outputs of f, collected in order; jq's iteration error otherwise. */
-function* mapGen(input, args, env) {
+function* mapGen(input, args, _env) {
   const filter = args[0];
   const out = [];
   for (const [, value] of entriesOf(input)) {
@@ -17,7 +17,7 @@ function* mapGen(input, args, env) {
 }
 
 /** select(f) is if f then . else empty end: the input once for each truthy output of f. */
-function* selectGen(input, args, env) {
+function* selectGen(input, args, _env) {
   const filter = args[0];
   for (const value of evaluate(filter.node, input, filter.env)) {
     if (truthy(value)) yield input;
