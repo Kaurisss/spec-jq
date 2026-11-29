@@ -78,7 +78,11 @@ jq values are plain JSON values, and nothing else:
 - `JqError(value)`: a runtime error. `value` is any jq value: `error({"a":1})` raises the object, and `error(null)` is
   caught as `null`.
 - `JqCompileError(message)`: a syntax error, an unbound `$name`, an unknown `name/arity`, a `break` with no label.
-- `Break(label)`: what `break $name` throws on its way to its `label`. It is not an `Error`, and no `try` catches it.
+- `Break(label)`: what `break $name` throws on its way to its `label`. It is not an `Error`. In jq-1.8.2 a break is
+  an error: a label is a `try` over a value of its own, `{"__jq": <n>}`, and a `try` between a break and its label
+  catches that value (`label $f | try break $f catch .` gives `{"__jq":0}`). No hidden case holds a `break` inside a
+  `try`, a postfix `?` or a `?//` binder within its label, so a break that a `try` lets through and one that it
+  catches answer every case alike.
 - `notImplemented(leaf)`: a stub's body. It throws a `JqError` whose value is `spec-jq: not implemented: <leaf id>`.
   That string is never a jq message, so a stub never passes a case.
 
@@ -355,7 +359,17 @@ of these three forms:
 | `params` and `body` | the body is jq source, compiled once by the call leaf with only the builtins in scope, e.g. `{name: 'map', arity: 1, params: ['f'], body: '[.[] \| f]'}` | builtins jq itself defines in jq (`src/builtin.jq`) |
 
 A builtin that is a **path expression** in jq must work in path mode. These are `getpath`, `recurse` and `..`,
-`first`, `last`, `nth`, `limit` and `skip`. It does so in one of two ways:
+`first`, `last`, `nth`, `isempty`, `limit`, `skip`, `while`, `until` and `repeat` (`path(while(.a; .a))`). jq-1.8.2
+runs `f` in path mode inside `last(f)` and `isempty(f)` too:
+
+- `last(f)` keeps a path only when its output is the input (jq's `gen_last_1` loads the last output once `f` has
+  backtracked to the input's path): on null, `path(last(.a, .b))` and `path(last(.))` give `[]`.
+- `isempty(f)` is `first((f | false), true)`: its `false` keeps the path of `f`'s first output when the value there
+  is `false`, and its `true` the input's path when the input is `true`. `{"a":false} | path(isempty(.a))` gives
+  `["a"]`, `true | path(isempty(empty))` gives `[]`, and `null | path(isempty(empty))` raises `Invalid path
+  expression with result true`.
+
+Such a builtin works in path mode in one of two ways:
 
 - written in jq source (its body then has a path mode);
 - a `paths(pv, args, env)` generator on the definition.
@@ -394,6 +408,14 @@ each output is a pair `pv = {path, value}`:
 - L26-paths registers the path evaluators of `.`, `|`, `,`, `Index`, `Slice`, `Iterate`, `Call` (user defs,
   jq-source builtins, a builtin's `paths`), `FuncDef` and `Bind`. L27-paths-control registers those of `If`,
   `Alternative`, `Try`, `Reduce`, `Foreach` and `Label`.
+- `reduce` and `foreach` keep jq-1.8.2's single path state through the loop: the last pair that is a path. A step
+  whose output is no path leaves it where it was, and a later value identical to that pair's value takes its path
+  back. So `path(reduce .[] as $x (.; .))` is `[]`, `[path(foreach .[] as $x (0; 1; $x))]` on `[5, 6]` is
+  `[[0], [1]]`, and `[1] | path(reduce .[] as $x (.; .a))` raises at `.a` (the state is not the item the loop walked
+  to).
+- `a |= f` sets each path of `a` to `f`'s **first** output there, `f` run no further (`.a |= (1, 2)` sets 1). A path
+  where `f` has no output is deleted, every such path together at the end, so `.[] |= empty` on an array gives `[]`
+  and `. |= empty` gives `null`.
 
 ## Patterns
 
@@ -414,6 +436,17 @@ A binder holds a list of patterns: one, or several joined by `?//`. The pattern 
 L05-vars reads a `$name` pattern itself and reaches `[`, `{` and `?//` through the registry's `pattern` syntax table.
 L24-destructure registers the `ArrayPattern` and `ObjectPattern` matchers, and L25-destructure-alt the `Alternatives`
 binder.
+
+A `?//` binder tries its alternatives in order: an error in the body retries the next one, every variable of every
+alternative is bound (null where its alternative does not bind it), and the last alternative's error propagates. Here
+it guards only its own body. jq-1.8.2's alternatives reach further, and no hidden case holds any of these four shapes:
+
+- an error raised downstream of a parenthesized binder (`(. as [$a] ?// $a | $a) | error`), which jq retries with the
+  next alternative;
+- a `reduce` or `foreach` over a binder whose update raises under an alternative that is not the last: jq retries it
+  with the state already nulled;
+- a name bound twice in one alternative, where jq keeps the last value;
+- a `break` through a `?//` binder, which jq retries as an error.
 
 ## The registry
 
@@ -467,7 +500,9 @@ Nothing else. In particular, never `src/modules.js`: a new file of yours is impo
 signatures.
 
 - `parseTemplate(p, token, wrap)` and `renderText(value)` (L04-basics);
-- `parseBinder(p)` (L05-vars);
+- `parseBinder(p)` (L05-vars): the patterns after `as`, returned as `{patterns, scope}`: `patterns` is the list of one
+  pattern or of the `?//` alternatives, and `scope` the current scope with every variable of every pattern bound, for
+  the body. `as`, `reduce` and `foreach` read it so (the landed L05-vars and L17-reduce do);
 - `paramScope(scope, params)` (L12-call): the compile-time scope a def's body is parsed in, `scope` with each
   parameter of `params` (`'f'` or `'$x'`, as in `FuncDef`) bound as a filter of arity 0, and a `$x` one as the
   variable `$x` too. L16-def parses each def body under it, and L12 compiles a jq-source builtin's body under it;
@@ -490,10 +525,11 @@ before the leaf's pull request: each leaf's cases need its parents. **Wave** is 
 posted: wave 1 first, later waves as new versions of the case store. A leaf whose wave is not posted yet cannot pass.
 Every file named here is a stub in the seed.
 
-**Posted now: wave 1**, its 20 leaves L01 to L20. Waves 2, 3 and 4 are not posted yet, and this line changes when one
-is. Every wave-1 leaf outside G01-pipeline has L04-basics among its parents, so G01 is the first landing, and until it
-lands no other leaf can be taken. A leaf sent before its parents land is refused `out_of_scope`, and the refusal is
-charged.
+**Posted now: waves 1 and 2**, their 57 leaves L01 to L57: wave 1's 17 pull requests and wave 2's 30. No pull request
+of either wave is left out. Waves 3 and 4 are not posted yet, and this line changes when one is. Every wave-1 leaf
+outside G01-pipeline has L04-basics among its parents, so G01 was the first landing. A wave-2 leaf can be taken once
+its parents have landed, as any other. A leaf sent before its parents land is refused `out_of_scope`, and the refusal
+is charged.
 
 ### Wave 1: the core pipeline and the core builtins
 
@@ -524,15 +560,15 @@ charged.
 
 | Leaf | Weight | Layer | Parents | Group | Main file | Registers |
 |---|---|---|---|---|---|---|
-| **L21-alternative** `a // b` | 2 | eval | L12 | - | `src/eval/alternative.js` | infix `//`; node Alternative |
-| **L22-foreach** `foreach`, three- and two-part | 3 | eval | L17 | - | `src/eval/foreach.js` | prefix `foreach`; node Foreach |
+| **L21-alternative** `a // b`; an error in `a` propagates (`error("x") // 1` raises "x", and `(1, error("x")) // 2` gives 1, then raises "x": jq-1.8.2's `//` is a FORK, not jq 1.6's FORK_OPT) | 2 | eval | L12 | - | `src/eval/alternative.js` | infix `//`; node Alternative |
+| **L22-foreach** `foreach`, three- and two-part; an UPDATE with no output emits nothing, and the next item's state is null (jq's LOADVN), while an UPDATE with several outputs leaves the last | 3 | eval | L17 | - | `src/eval/foreach.js` | prefix `foreach`; node Foreach |
 | **L23-label-break** `label $name \| Q`, `break $name` | 2 | eval | L12, L07 | - | `src/eval/label.js` | statement `label`; prefix `break`; nodes Label, Break |
 | **L24-destructure** array and object patterns | 3 | eval | L05, L08, L17 | - | `src/eval/patterns.js` | pattern `[` `{`; patterns ArrayPattern, ObjectPattern |
 | **L25-destructure-alt** `?//` alternatives | 2 | eval | L24, L15 | - | `src/eval/pattern-alternatives.js` | pattern `?//`; Alternatives |
 | **L26-paths** path(f), getpath, paths; path mode of the basics, access, calls, `as`, def | 5 | eval | L06, L07, L16, L08 | - | `src/eval/paths.js` | paths of Identity Pipe Comma Index Slice Iterate Call FuncDef Bind; builtins path/1 getpath/1 paths/0 paths/1 |
 | **L27-paths-control** path mode through if, `//`, try, reduce, foreach, label | 3 | eval | L26, L14, L15, L21, L22, L23 | - | `src/eval/paths-control.js` | paths of If Alternative Try Reduce Foreach Label |
 | **L28-setpath-del** setpath, delpaths, del, pick | 3 | eval | L26 | - | `src/eval/setpath.js` | builtins setpath/2 delpaths/1 del/1 pick/1 |
-| **L29-update** `\|=` (an empty update deletes), map_values | 5 | eval | L28 | - | `src/eval/update.js` | infix `\|=`; node Update; builtin map_values/1 |
+| **L29-update** `\|=` (the update's first output only; an empty update deletes, see [Path mode](#path-mode)), map_values | 5 | eval | L28 | - | `src/eval/update.js` | infix `\|=`; node Update; builtin map_values/1 |
 | **L30-assign** `a = b` | 2 | eval | L28 | - | `src/eval/assign.js` | infix `=`; node Assign |
 | **L31-update-ops** `+=` `-=` `*=` `/=` `%=` `//=` | 3 | eval | L29, L10, L21 | - | `src/eval/update-ops.js` | infix `+=` ... `//=`; node UpdateOp |
 | **L32-recurse** `..`, recurse/0/1/2, in path mode | 2 | builtins | L26 | - | `src/builtins/recurse.js` | prefix `..`; builtins recurse/0 recurse/1 recurse/2 |
@@ -541,7 +577,7 @@ charged.
 | **L35-limit-skip** limit, skip, in path mode | 2 | builtins | L26 | - | `src/builtins/limit-skip.js` | builtins limit/2 skip/2 |
 | **L36-first-last** first, last, nth, isempty, in path mode | 3 | builtins | L26 | - | `src/builtins/first-last.js` | builtins first/0/1 last/0/1 nth/1/2 isempty/1 |
 | **L37-loops** while, until, repeat | 2 | builtins | L12, L11, L09 | - | `src/builtins/loops.js` | builtins while/2 until/2 repeat/1 |
-| **L38-entries** to_entries, from_entries | 2 | builtins | L19, L08 | G02 | `src/builtins/entries.js` | builtins to_entries/0 from_entries/0 |
+| **L38-entries** to_entries, from_entries; from_entries reads the key from `key`, `Key`, `name` or `Name` and the value from `value` or `Value`, and ignores any other name (`[{"k":"a","v":1}]` raises `Cannot use null (null) as object key`, `[{"key":"a"}]` gives `{"a":null}`) | 2 | builtins | L19, L08 | G02 | `src/builtins/entries.js` | builtins to_entries/0 from_entries/0 |
 | **L39-with-entries** with_entries | 1 | builtins | L19, L08 | G02 | `src/builtins/with-entries.js` | builtin with_entries/1 |
 | **L40-sort** sort, sort_by | 2 | builtins | L11, L12 | G03 | `src/builtins/sort.js` | builtins sort/0 sort_by/1 |
 | **L41-group-by** group_by | 1 | builtins | L11, L12 | G03 | `src/builtins/group-by.js` | builtin group_by/1 |
@@ -560,7 +596,7 @@ charged.
 | **L54-split-join** split(s), join(s) | 3 | builtins | L12, L15 | - | `src/builtins/split-join.js` | builtins split/1 join/1 |
 | **L55-flatten-reverse** flatten, flatten(d), reverse | 2 | builtins | L12, L15 | - | `src/builtins/flatten-reverse.js` | builtins flatten/0/1 reverse/0 |
 | **L56-walk** walk | 2 | builtins | L12, L08 | - | `src/builtins/walk.js` | builtin walk/1 |
-| **L57-formats** `@name`, `@name "..."`, format(f), @text @json @html @uri @urid | 3 | eval | L12, L15 | - | `src/eval/formats.js` | prefix `format`; node Format; builtin format/1; formats text json html uri urid |
+| **L57-formats** `@name`, `@name "..."`, format(f), @text @json @html @uri @urid; an unknown format compiles: `@name` is `format("name")`, which raises `<name> is not a valid format` when it runs (`def f: @nope; 1` gives 1), and `format(f)` on a non-string raises `<type> (<value>) is not a valid format` | 3 | eval | L12, L15 | - | `src/eval/formats.js` | prefix `format`; node Format; builtin format/1; formats text json html uri urid |
 
 ### Wave 3: the wider library
 
@@ -932,8 +968,17 @@ These names have no leaf here. A program that uses them is not cased.
   becomes its double, where jq would keep it (`[1.000] | map(.) | tojson` is `"[1.000]"` in jq), and no case looks.
 - **The key order of integer-like keys** (see [Values](#values)).
 - **Strings and numbers compared by identity in path mode** (`identical` compares strings by content and numbers by
-  their double; jq compares a string, and a number literal, by reference).
-- **Recursion and nesting depth.** Cases stay within a few hundred levels; JavaScript's stack is not jq's.
+  their double; jq compares a string, and a number literal, by reference). In jq-1.8.2 a number is never identical to
+  a computed or literal number (`jv_identical` compares by pointer), so `1 | path(1)`, `1 | path(. * 1)` and
+  `[1] | path(.[0] | 1)` raise `Invalid path expression with result 1`, where this design gives `[]`, `[]` and `[0]`.
+- **value_at_path through a non-path.** In jq-1.8.2 a value identical to the last path step's value takes that path
+  back even after a non-path: on `{"a":1}`, `. as $d | path([] | $d | .a)` gives `["a"]`. This design raises there:
+  only `reduce` and `foreach` keep a path state ([Path mode](#path-mode)).
+- **Recursion and nesting depth.** Cases stay within a few hundred levels; JavaScript's stack is not jq's. jq-1.8.2's
+  depth limits past 10,000 levels (`Object merge too deep`, `Equality check too deep`, `Comparison too deep`) are
+  never cased.
+- **A `break` in a def no label surrounds.** jq-1.8.2 compiles `def f: break $x; 1`, since the def is never reached;
+  this design refuses it at compile time ([The parser](#the-parser)'s `break $name` rule), and no case holds it.
 - **The regular-expression engine.** jq uses Oniguruma. The cases keep to the subset the manual documents and that
   can be written over JavaScript's `RegExp` with code point offsets. Messages for an invalid regular expression are
   never compared.

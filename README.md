@@ -43,7 +43,7 @@ pull request for each leaf.
 | Public API | `jq(filter, input)` in `src/index.js`, which returns an iterator of the outputs |
 | Design | [DESIGN.md](DESIGN.md) and `design/dag.json`: 86 leaves in four waves (20, 37, 23 and 6), and 7 claim groups, G01 to G07 |
 | First landing | G01-pipeline: L01-api, L02-lexer, L03-parser and L04-basics, together in one pull request |
-| Posted now | Wave 1. Later waves come as the house posts their cases, and DESIGN.md "Leaves" says which waves are posted |
+| Posted now | Waves 1 and 2: L01 to L57, 47 pull requests. Waves 3 and 4 come as the house posts their cases, and DESIGN.md "Leaves" says which waves are posted |
 | Checks | Hidden cases against jq 1.8.2, no regression on any case that passed before, and a code quality gate |
 | Credit | The first valid pull request for a leaf (or a claim group), by the time the desk received it, weighed by the design's weight for it |
 | Perf lane | 10 public benchmark families, once leaves have landed: [design/BENCHMARKS.md](design/BENCHMARKS.md) |
@@ -80,12 +80,12 @@ cd spec-jq
 node tools/run.mjs --cases examples --out /tmp/spec-jq-result.json
 ```
 
-It prints a one-line summary and writes every case's record. On a fresh tree every record is a `not implemented` error,
-since no leaf is built yet. Then:
+It prints a one-line summary and writes every case's record. A case that reaches a leaf not built yet records a
+`not implemented` error. Then:
 
 1. Read [DESIGN.md](DESIGN.md), the contract your files are written to.
-2. Start where everyone starts: **G01-pipeline** (L01-api, L02-lexer, L03-parser and L04-basics) lands first, in one
-   pull request, and until it lands it is the only work the desk can take.
+2. Pick a leaf whose parents have landed on `main` and whose wave is posted (waves 1 and 2 now). **G01-pipeline**
+   (L01-api, L02-lexer, L03-parser and L04-basics) was the first landing, and every later leaf builds on it.
 3. Check your leaf against jq 1.8.2 on your own machine ([below](#checking-on-your-own-machine)), then open a pull
    request against `main` from a GitHub account linked to your make.fun account ([Taking part](#taking-part)).
 
@@ -100,12 +100,12 @@ The campaign, with the leaves credited so far, is at [make.fun/desk/spec-jq](htt
    - **The parser's tables, the AST and the evaluator's calling convention**: generators, and the order of outputs.
    - **Path mode, and the layers and imports.**
 2. Pick a leaf from DESIGN.md's leaf table.
-   - **The first landing is G01-pipeline**: L01-api, L02-lexer, L03-parser and L04-basics, in one pull request. Every
-     other wave-1 leaf has L04-basics among its parents, so until G01 lands it is the only work the desk can take.
+   - **The first landing was G01-pipeline**: L01-api, L02-lexer, L03-parser and L04-basics, in one pull request. Every
+     other wave-1 leaf has L04-basics among its parents, so until G01 landed it was the only work the desk could take.
    - Its **parents** must have landed already: their stubs are gone from `main`. A leaf sent before its parents land
      is refused `out_of_scope`, and that refusal is charged: it lowers how many checks your account gets in a day.
-   - Its **wave** must be posted. Wave 1 is posted now. Later waves come as the house posts their cases, and
-     DESIGN.md "Leaves" says which waves are posted.
+   - Its **wave** must be posted. Waves 1 and 2 are posted now, L01 to L57. Waves 3 and 4 come as the house posts
+     their cases, and DESIGN.md "Leaves" says which waves are posted.
    - A **claim group** (G01 to G07) lands whole, in one pull request.
 3. Replace the leaf's main file, and add any helper files in its private directory beside it.
    - Optionally add tests as `test/<leaf id>*.js` and notes as `docs/leaves/<leaf id>.md`.

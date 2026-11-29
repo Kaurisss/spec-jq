@@ -639,7 +639,8 @@
     "expect": {
       "o": [
         "hi there!"
-      ]
+      ],
+      "e": "ho"
     },
     "source": "tests/jq.test:2359"
   },

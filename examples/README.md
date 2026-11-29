@@ -24,9 +24,9 @@ Each case is in the hidden cases' shape, plus the outcome jq-1.8.2's test file g
 - **`expect`** is the record the house compares, before its canonical encoding.
   - `{"o": [outputs]}`: every output, in order.
   - `{"c": true}`: jq refuses to compile the filter (a `%%FAIL` test). No message is compared.
-
-  A runtime error would be `{"o": [outputs before it], "e": <the value try ... catch . sees>}`. jq's test file has
-  none: its error cases catch their error.
+  - `{"o": [outputs before it], "e": <the value try ... catch . sees>}`: a runtime error. Most of jq's error
+    tests catch their error, but not all: `L15-try.ex26` (`tests/jq.test:2359`) gives `"hi there!"`, then raises
+    `"ho"`, an error jq's test file does not write down.
 - **The ids** are `<leaf>.ex<n>` and never collide with a hidden case's.
 
 **What was left out.** Tests that touch what the design scopes out: `$__loc__`, `$ENV`, `input`, `halt`, modules, and
